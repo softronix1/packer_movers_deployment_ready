@@ -1,81 +1,118 @@
 pipeline {
     agent any
 
+    options {
+        skipDefaultCheckout(true)
+        disableConcurrentBuilds()
+        timeout(time: 45, unit: 'MINUTES')
+    }
+
     environment {
-        AWS_REGION = 'ap-south-1'
-        AWS_ACCOUNT_ID = '585008079552'
-
-        BACKEND_ECR = '585008079552.dkr.ecr.ap-south-1.amazonaws.com/packers-movers-backend'
-        FRONTEND_ECR = '585008079552.dkr.ecr.ap-south-1.amazonaws.com/packers-movers-frontend'
-
+        AWS_REGION = 'ap-southeast-2'
+        AWS_ACCOUNT_ID = '539940897583'
         CLUSTER_NAME = 'packers-movers-eks'
         NAMESPACE = 'packers-movers'
-
-        IMAGE_TAG = "${BUILD_NUMBER}"
+        AWS_PAGER = ''
     }
 
     stages {
-
-        stage('Checkout Code') {
+        stage('Checkout') {
             steps {
                 checkout scm
+                script {
+                    def revision = sh(script: 'git rev-parse --short=12 HEAD', returnStdout: true).trim()
+                    env.IMAGE_TAG = revision + '-' + env.BUILD_NUMBER
+                    env.REGISTRY = env.AWS_ACCOUNT_ID + '.dkr.ecr.' + env.AWS_REGION + '.amazonaws.com'
+                    env.BACKEND_IMAGE = env.REGISTRY + '/packers-movers-backend:' + env.IMAGE_TAG
+                    env.FRONTEND_IMAGE = env.REGISTRY + '/packers-movers-frontend:' + env.IMAGE_TAG
+                    env.RELEASE_DIR = sh(script: 'mktemp -d', returnStdout: true).trim()
+                    env.DOCKER_CONFIG = env.RELEASE_DIR + '/docker'
+                    env.KUBECONFIG = env.RELEASE_DIR + '/kubeconfig'
+                }
             }
         }
 
-        stage('Login to AWS ECR') {
+        stage('Verify agent and deployment access') {
             steps {
                 sh '''
-                aws ecr get-login-password --region $AWS_REGION | docker login --username AWS --password-stdin $AWS_ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com
+                    set -eu
+                    for tool in docker aws kubectl; do
+                        command -v "$tool" || { echo "Missing on Jenkins agent: $tool"; exit 1; }
+                    done
+                    docker version
+                    account=$(aws sts get-caller-identity --query Account --output text)
+                    if [ "$account" != "$AWS_ACCOUNT_ID" ]; then
+                        echo "Unexpected AWS account: $account"
+                        exit 1
+                    fi
+                    aws eks update-kubeconfig --region "$AWS_REGION" --name "$CLUSTER_NAME"
+                    kubectl auth can-i create deployments.apps -n "$NAMESPACE"
+                    kubectl auth can-i patch deployments.apps -n "$NAMESPACE"
+                    kubectl get secret backend-secret -n "$NAMESPACE" -o name
                 '''
             }
         }
 
-        stage('Build Backend Image') {
+        stage('Build application images') {
             steps {
                 sh '''
-                docker build -t $BACKEND_ECR:$IMAGE_TAG ./backend
-                docker tag $BACKEND_ECR:$IMAGE_TAG $BACKEND_ECR:latest
+                    set -eu
+                    docker build -t "$BACKEND_IMAGE" ./backend
+                    docker build -t "$FRONTEND_IMAGE" ./frontend
                 '''
             }
         }
 
-        stage('Build Frontend Image') {
+        stage('Push images to ECR') {
             steps {
                 sh '''
-                docker build -t $FRONTEND_ECR:$IMAGE_TAG ./frontend
-                docker tag $FRONTEND_ECR:$IMAGE_TAG $FRONTEND_ECR:latest
+                    set -eu
+                    mkdir -p "$DOCKER_CONFIG"
+                    aws ecr get-login-password --region "$AWS_REGION" |
+                        docker login --username AWS --password-stdin "$REGISTRY"
+                    docker push "$BACKEND_IMAGE"
+                    docker push "$FRONTEND_IMAGE"
                 '''
             }
         }
 
-        stage('Push Images to ECR') {
+        stage('Migrate database') {
             steps {
                 sh '''
-                docker push $BACKEND_ECR:$IMAGE_TAG
-                docker push $BACKEND_ECR:latest
-
-                docker push $FRONTEND_ECR:$IMAGE_TAG
-                docker push $FRONTEND_ECR:latest
+                    set -eu
+                    sed "s|BACKEND_IMAGE|$BACKEND_IMAGE|g" k8s/migrate-job.yaml > "$RELEASE_DIR/migrate.yaml"
+                    job=$(kubectl create -n "$NAMESPACE" -f "$RELEASE_DIR/migrate.yaml" -o name)
+                    echo "Waiting for $job"
+                    kubectl wait -n "$NAMESPACE" --for=condition=complete --timeout=6m "$job"
                 '''
             }
         }
 
-        stage('Connect to EKS') {
+        stage('Deploy backend and frontend') {
             steps {
                 sh '''
-                aws eks update-kubeconfig --region $AWS_REGION --name $CLUSTER_NAME
+                    set -eu
+                    for app in backend frontend; do
+                        case "$app" in
+                            backend) image="$BACKEND_IMAGE" ;;
+                            frontend) image="$FRONTEND_IMAGE" ;;
+                        esac
+                        kubectl apply -n "$NAMESPACE" -f "k8s/$app-service.yaml"
+                        kubectl set image --local -f "k8s/$app-deployment.yaml" "$app=$image" -o yaml > "$RELEASE_DIR/$app.yaml"
+                        kubectl apply -n "$NAMESPACE" -f "$RELEASE_DIR/$app.yaml"
+                        kubectl rollout status -n "$NAMESPACE" "deployment/$app" --timeout=5m
+                    done
                 '''
             }
         }
 
-        stage('Deploy to Kubernetes') {
+        stage('Verify application') {
             steps {
                 sh '''
-                kubectl set image deployment/backend backend=$BACKEND_ECR:$IMAGE_TAG -n $NAMESPACE
-                kubectl set image deployment/frontend frontend=$FRONTEND_ECR:$IMAGE_TAG -n $NAMESPACE
-
-                kubectl rollout status deployment/backend -n $NAMESPACE
-                kubectl rollout status deployment/frontend -n $NAMESPACE
+                    set -eu
+                    kubectl exec -n "$NAMESPACE" deployment/frontend -- wget -qO /dev/null http://127.0.0.1/
+                    kubectl exec -n "$NAMESPACE" deployment/frontend -- wget -qO /dev/null http://127.0.0.1/api/register/
+                    kubectl get services -n "$NAMESPACE"
                 '''
             }
         }
@@ -83,11 +120,14 @@ pipeline {
 
     post {
         success {
-            echo 'CI/CD Deployment Successful'
+            echo "Deployed ${env.IMAGE_TAG} to ${env.CLUSTER_NAME}/${env.NAMESPACE}"
         }
-
-        failure {
-            echo 'CI/CD Deployment Failed'
+        cleanup {
+            script {
+                if (env.RELEASE_DIR) {
+                    sh 'rm -rf -- "$RELEASE_DIR"'
+                }
+            }
         }
     }
 }

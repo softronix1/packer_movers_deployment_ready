@@ -25,3 +25,11 @@ variable "db_username" {
 variable "db_password" {
   sensitive = true
 }
+
+variable "jenkins_instance_type" {
+  type = string
+}
+
+variable "eks_node_instance_type" {
+  type = string
+}

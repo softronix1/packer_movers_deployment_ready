@@ -17,7 +17,7 @@ spec:
     spec:
       containers:
         - name: frontend
-          image: 585008079552.dkr.ecr.ap-south-1.amazonaws.com/packers-movers-frontend:latest
+          image: 539940897583.dkr.ecr.ap-southeast-2.amazonaws.com/packers-movers-frontend:jenkins-release-placeholder
           imagePullPolicy: Always
 
           ports:

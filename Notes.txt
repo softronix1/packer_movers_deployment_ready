@@ -1,0 +1,75 @@
+Step 1 : create a one ubuntu VM (Deployment server) and install terraform and AWS CLI 
+
+Step 2 : push code to git and clone that code to ubuntu VM (Deployment server)
+
+Step 3 : Go to terraform directory  cd terraform
+                     => terraform init
+                     => terraform fmt -check
+                     => terraform validate
+                     => terraform apply
+
+        Note :  Ones create all the aws Rescourse check all
+
+Output variable 
+-------------------
+
+backend_ecr_url = "539940897583.dkr.ecr.ap-southeast-2.amazonaws.com/packers-movers-backend"
+
+eks_cluster_name = "packers-movers-eks"
+
+frontend_ecr_url = "539940897583.dkr.ecr.ap-southeast-2.amazonaws.com/packers-movers-frontend"
+
+jenkins_public_ip = "13.210.72.23"
+
+jenkins_url = "http://13.210.72.23:8080"
+
+rds_endpoint = "packers-movers-mysql.cp8w86wckw0n.ap-southeast-2.rds.amazonaws.com"
+
+
+Install kubectl on the same Ubuntu VM
+
+(
+  set -eu
+  workdir=$(mktemp -d)
+  cd "$workdir"
+
+  cluster_version=$(aws eks describe-cluster \
+    --region ap-southeast-2 \
+    --name packers-movers-eks \
+    --query 'cluster.version' \
+    --output text)
+
+  echo "EKS cluster version: $cluster_version"
+  release=$(curl -fsSL "https://dl.k8s.io/release/stable-${cluster_version}.txt")
+  arch=$(dpkg --print-architecture)
+  url="https://dl.k8s.io/release/${release}/bin/linux/${arch}"
+
+  curl -fsSLo kubectl "$url/kubectl"
+  curl -fsSLo kubectl.sha256 "$url/kubectl.sha256"
+  echo "$(cat kubectl.sha256)  kubectl" | sha256sum --check
+
+  sudo install -m 0755 kubectl /usr/local/bin/kubectl
+)
+
+
+
+2. Verify the client, context, and cluster connection
+
+kubectl version --client
+kubectl config current-context
+kubectl get nodes -o wide
+
+
+
+
+Step 5 : Access a Jenkin server  "http://13.210.72.23:8080"
+  
+        1. Open your existing MobaXterm SSH session to the ubuntu VM (Deployment server)
+
+            =>  ssh -i ~/.ssh/packers-movers-jenkins-key ubuntu@13.210.72.23
+
+            => sudo docker exec jenkins cat /var/jenkins_home/secrets/initialAdminPassword
+
+        2. create jenkin user 
+
+        

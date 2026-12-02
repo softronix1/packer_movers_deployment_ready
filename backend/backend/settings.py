@@ -21,9 +21,8 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 # See https://docs.djangoproject.com/en/5.1/howto/deployment/checklist/
 
 # SECURITY WARNING: keep the secret key used in production secret!
-#SECRET_KEY = 'django-insecure-$__0qd-ar)=jv^%^u+fi*zkm)su%=zlv*s_zye&+y@z2m7xem!'
 
-SECRET_KEY = os.environ.get("DJANGO_SECRET_KEY", "change-this-secret-key")
+SECRET_KEY = os.environ["DJANGO_SECRET_KEY"]
 
 
 # SECURITY WARNING: don't run with debug turned on in production!
@@ -171,7 +170,6 @@ CORS_ALLOWED_ORIGINS = os.environ.get(
 
 CORS_ALLOW_CREDENTIALS = True
 
-DEBUG = True
 
 
 

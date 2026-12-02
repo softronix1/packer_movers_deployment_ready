@@ -10,11 +10,6 @@ data "aws_ami" "ubuntu" {
   }
 }
 
-resource "aws_key_pair" "jenkins_key" {
-  key_name   = "${var.project_name}-jenkins-key"
-  public_key = file("C:/Users/ADMIN/.ssh/packers-movers-key.pub")
-}
-
 resource "aws_iam_role" "jenkins_role" {
   name = "${var.project_name}-jenkins-role"
 

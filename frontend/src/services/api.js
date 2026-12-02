@@ -1,6 +1,6 @@
 import axios from "axios";
 
-const API_URL = "http://a06c3e0feeed1416080aa9fe4e0968cf-372941393.ap-south-1.elb.amazonaws.com:8000/";
+const API_URL = "/api/";
 
 const getToken = () => localStorage.getItem("token");
 
@@ -216,7 +216,7 @@ export const fetchAllCustomers = async () => {
 // Delete a customer (Only Admin)
 export const deleteCustomer = async (customerId) => {
   try {
-    await axios.delete(`${API_URL}/customers/${customerId}/delete/`, {
+    await axios.delete(`${API_URL}customers/${customerId}/delete/`, {
       headers: { Authorization: `Bearer ${getToken()}` },
     });
     return true;
