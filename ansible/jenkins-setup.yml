@@ -1,73 +1,134 @@
 ---
-- name: Setup Jenkins Server
+- name: Configure the Sydney Jenkins build agent on Ubuntu
   hosts: jenkins
-  become: yes
-
+  become: true
+  vars_prompt:
+    - name: agent_secret
+      prompt: Paste the sydney-build agent secret from Jenkins
+      private: true
   tasks:
-    - name: Update packages
-      apt:
-        update_cache: yes
+    - name: Validate the agent secret
+      ansible.builtin.assert:
+        that: agent_secret is defined and agent_secret is match('^[a-fA-F0-9]{64}$')
+        fail_msg: Supply the 64-character node secret from the sydney-build page.
+      no_log: true
 
-    - name: Install basic packages
-      apt:
-        name:
-          - openjdk-17-jdk
-          - git
-          - curl
-          - unzip
-          - docker.io
-          - python3-pip
+    - name: Check the existing controller
+      ansible.builtin.uri:
+        url: http://127.0.0.1:8080/login
+        status_code: 200
+
+    - name: Install host build dependencies
+      ansible.builtin.apt:
+        name: [openjdk-21-jre-headless, git, docker.io, unzip, ca-certificates]
         state: present
+        update_cache: true
+        cache_valid_time: 3600
 
     - name: Enable Docker
-      service:
+      ansible.builtin.systemd_service:
         name: docker
         state: started
-        enabled: yes
+        enabled: true
 
-    - name: Add ubuntu user to docker group
-      user:
-        name: ubuntu
+    - name: Create agent account with Docker access
+      ansible.builtin.user:
+        name: jenkins-agent
+        home: /var/lib/jenkins-agent
+        create_home: true
+        system: true
+        shell: /usr/sbin/nologin
         groups: docker
-        append: yes
+        append: true
 
-    - name: Add Jenkins key
-      shell: |
-        curl -fsSL https://pkg.jenkins.io/debian-stable/jenkins.io-2023.key | tee \
-        /usr/share/keyrings/jenkins-keyring.asc > /dev/null
+    - name: Prepare agent workspace
+      ansible.builtin.file:
+        path: /var/lib/jenkins-agent/work
+        state: directory
+        owner: jenkins-agent
+        mode: '0700'
 
-    - name: Add Jenkins repository
-      shell: |
-        echo deb [signed-by=/usr/share/keyrings/jenkins-keyring.asc] \
-        https://pkg.jenkins.io/debian-stable binary/ | tee \
-        /etc/apt/sources.list.d/jenkins.list > /dev/null
+    - name: Prepare tool directory
+      ansible.builtin.file:
+        path: /opt/jenkins-agent
+        state: directory
+        mode: '0755'
 
-    - name: Install Jenkins
-      apt:
-        name: jenkins
-        update_cache: yes
-        state: present
+    - name: Check AWS CLI installation from Terraform bootstrap
+      ansible.builtin.stat:
+        path: /usr/local/bin/aws
+      register: aws_cli
 
-    - name: Enable Jenkins
-      service:
-        name: jenkins
+    - name: Install AWS CLI if missing
+      when: not aws_cli.stat.exists
+      block:
+        - name: Extract AWS CLI installer for this x86_64 host
+          ansible.builtin.unarchive:
+            src: https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip
+            dest: /opt/jenkins-agent
+            remote_src: true
+        - name: Install AWS CLI v2
+          ansible.builtin.command: /opt/jenkins-agent/aws/install --update
+
+    - name: Install checksum-verified kubectl for the Sydney cluster
+      ansible.builtin.get_url:
+        url: https://dl.k8s.io/release/v1.37.3/bin/linux/amd64/kubectl
+        checksum: sha256:https://dl.k8s.io/release/v1.37.3/bin/linux/amd64/kubectl.sha256
+        dest: /usr/local/bin/kubectl
+        mode: '0755'
+
+    - name: Fetch agent matching the running Jenkins controller
+      ansible.builtin.get_url:
+        url: http://127.0.0.1:8080/jnlpJars/agent.jar
+        dest: /opt/jenkins-agent/agent.jar
+        mode: '0644'
+        force: true
+      notify: Restart build agent
+
+    - name: Store node credential on host
+      ansible.builtin.copy:
+        content: "{{ agent_secret }}"
+        dest: /etc/jenkins-agent.secret
+        owner: root
+        mode: '0600'
+      no_log: true
+      diff: false
+      notify: Restart build agent
+
+    - name: Configure build agent service
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/jenkins-build-agent.service
+        mode: '0644'
+        content: |
+          [Unit]
+          Description=Jenkins Sydney build agent
+          After=network-online.target docker.service
+          Wants=network-online.target
+
+          [Service]
+          User=jenkins-agent
+          SupplementaryGroups=docker
+          Environment=HOME=/var/lib/jenkins-agent
+          WorkingDirectory=/var/lib/jenkins-agent
+          LoadCredential=agent-secret:/etc/jenkins-agent.secret
+          ExecStart=/usr/bin/java -jar /opt/jenkins-agent/agent.jar -url http://127.0.0.1:8080/ -name sydney-build -secret @%d/agent-secret -webSocket -workDir /var/lib/jenkins-agent/work
+          Restart=always
+          RestartSec=10
+
+          [Install]
+          WantedBy=multi-user.target
+      notify: Restart build agent
+
+    - name: Enable and start the build agent
+      ansible.builtin.systemd_service:
+        name: jenkins-build-agent
+        daemon_reload: true
+        enabled: true
         state: started
-        enabled: yes
 
-    - name: Install AWS CLI
-      shell: |
-        curl "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip" -o "awscliv2.zip"
-        unzip -o awscliv2.zip
-        ./aws/install --update
-
-    - name: Install kubectl
-      shell: |
-        curl -LO "https://dl.k8s.io/release/v1.29.0/bin/linux/amd64/kubectl"
-        install -o root -g root -m 0755 kubectl /usr/local/bin/kubectl
-
-    - name: Install Terraform
-      shell: |
-        wget -O- https://apt.releases.hashicorp.com/gpg | gpg --dearmor | tee /usr/share/keyrings/hashicorp-archive-keyring.gpg
-        echo "deb [signed-by=/usr/share/keyrings/hashicorp-archive-keyring.gpg] https://apt.releases.hashicorp.com $(lsb_release -cs) main" | tee /etc/apt/sources.list.d/hashicorp.list
-        apt update
-        apt install -y terraform
+  handlers:
+    - name: Restart build agent
+      ansible.builtin.systemd_service:
+        name: jenkins-build-agent
+        daemon_reload: true
+        state: restarted
