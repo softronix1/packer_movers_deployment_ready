@@ -1,5 +1,5 @@
 pipeline {
-    agent any
+    agent { label 'sydney-build' }
 
     options {
         skipDefaultCheckout(true)

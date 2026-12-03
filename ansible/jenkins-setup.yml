@@ -2,15 +2,17 @@
 - name: Configure the Sydney Jenkins build agent on Ubuntu
   hosts: jenkins
   become: true
+
   vars_prompt:
     - name: agent_secret
-      prompt: Paste the sydney-build agent secret from Jenkins
+      prompt: Paste the sydney-agent-02 agent secret from Jenkins
       private: true
+
   tasks:
     - name: Validate the agent secret
       ansible.builtin.assert:
         that: agent_secret is defined and agent_secret is match('^[a-fA-F0-9]{64}$')
-        fail_msg: Supply the 64-character node secret from the sydney-build page.
+        fail_msg: Supply the 64-character node secret from the sydney-agent-02 page.
       no_log: true
 
     - name: Check the existing controller
@@ -20,7 +22,12 @@
 
     - name: Install host build dependencies
       ansible.builtin.apt:
-        name: [openjdk-21-jre-headless, git, docker.io, unzip, ca-certificates]
+        name:
+          - openjdk-21-jre-headless
+          - git
+          - docker.io
+          - unzip
+          - ca-certificates
         state: present
         update_cache: true
         cache_valid_time: 3600
@@ -67,6 +74,7 @@
             src: https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip
             dest: /opt/jenkins-agent
             remote_src: true
+
         - name: Install AWS CLI v2
           ansible.builtin.command: /opt/jenkins-agent/aws/install --update
 
@@ -111,7 +119,7 @@
           Environment=HOME=/var/lib/jenkins-agent
           WorkingDirectory=/var/lib/jenkins-agent
           LoadCredential=agent-secret:/etc/jenkins-agent.secret
-          ExecStart=/usr/bin/java -jar /opt/jenkins-agent/agent.jar -url http://127.0.0.1:8080/ -name sydney-build -secret @%d/agent-secret -webSocket -workDir /var/lib/jenkins-agent/work
+          ExecStart=/usr/bin/java -jar /opt/jenkins-agent/agent.jar -url http://127.0.0.1:8080/ -name sydney-agent-02 -secret @%d/agent-secret -webSocket -workDir /var/lib/jenkins-agent/work
           Restart=always
           RestartSec=10
 
